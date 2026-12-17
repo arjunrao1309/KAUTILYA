@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 700" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0e1628"/>
+      <stop offset="1" stop-color="#25344d"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.78" cy="0.45" r="0.5">
+      <stop offset="0" stop-color="#f99e1f" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#f99e1f" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#9fb0cb" stroke-opacity="0.12"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="700" fill="url(#bg)"/>
+  <rect width="1600" height="700" fill="url(#grid)"/>
+  <rect width="1600" height="700" fill="url(#glow)"/>
+  <g fill="none" stroke="#ffb94d" stroke-opacity="0.35">
+    <circle cx="1250" cy="320" r="120"/>
+    <circle cx="1250" cy="320" r="200"/>
+    <circle cx="1250" cy="320" r="290" stroke-dasharray="4 10"/>
+    <circle cx="1250" cy="320" r="390" stroke-opacity="0.15"/>
+  </g>
+  <path d="M1250 320L1130 230M1250 320L1390 410M1250 320L1320 150M1250 320L1070 400" stroke="#ffb94d" stroke-opacity="0.4"/>
+  <g fill="#ffb94d">
+    <circle cx="1250" cy="320" r="5"/>
+    <circle cx="1130" cy="230" r="3.5"/>
+    <circle cx="1390" cy="410" r="3.5"/>
+    <circle cx="1320" cy="150" r="3"/>
+    <circle cx="1070" cy="400" r="3"/>
+  </g>
+</svg>

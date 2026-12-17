@@ -1,0 +1,49 @@
+@import "tailwindcss";
+@import "./fonts.css";
+
+@theme {
+  --color-ink-50: #f7f7f8;
+  --color-ink-100: #ededef;
+  --color-ink-200: #d8d8dc;
+  --color-ink-300: #b4b4bc;
+  --color-ink-400: #878792;
+  --color-ink-500: #63636e;
+  --color-ink-600: #4a4a52;
+  --color-ink-700: #34343a;
+  --color-ink-800: #222226;
+  --color-ink-900: #141417;
+  --color-ink-950: #09090b;
+
+  --color-saffron-50: #fff8ed;
+  --color-saffron-100: #ffefd4;
+  --color-saffron-200: #ffdba8;
+  --color-saffron-300: #ffc06e;
+  --color-saffron-400: #f59e0b;
+  --color-saffron-500: #d97706;
+  --color-saffron-600: #b45309;
+  --color-saffron-700: #92400e;
+
+  --color-canvas: #f4f4f5;
+  --color-surface: #ffffff;
+  --color-line: #d4d4d8;
+  --color-fg: #09090b;
+  --color-fg-muted: #52525b;
+
+  --color-success-600: #15803d;
+  --color-danger-600: #b91c1c;
+}
+
+@layer base {
+  html { color-scheme: dark; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--color-ink-950);
+    color: var(--color-ink-100);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  h1, h2, h3, h4 { font-family: var(--font-display); letter-spacing: -0.02em; }
+  :focus-visible { outline: 2px solid var(--color-saffron-400); outline-offset: 2px; }
+  ::selection { background: var(--color-saffron-400); color: var(--color-ink-950); }
+}

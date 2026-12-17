@@ -1,4 +1,4 @@
-﻿.venv/
+.venv/
 cache/
 __pycache__/
 *.pyc
@@ -6,3 +6,28 @@ node_modules/
 .env
 data/raw/
 downloads/
+
+# --- added for KAUTILYA: secrets, virtualenv, caches ---
+.env.*
+!.env.example
+infra/.env
+venv/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+*.tsbuildinfo
+/cache/
+/downloads/
+/data/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+kautilya_inspect*.txt
+
+infra/seaweedfs/s3.json
+/backups/
+kautilya_step*.txt

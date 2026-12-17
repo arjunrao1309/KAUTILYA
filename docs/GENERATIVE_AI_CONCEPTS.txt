@@ -1,0 +1,451 @@
+KAUTILYA (ATOIU) — GENERATIVE-AI PROGRAMMING CONCEPTS USED IN THE PROJECT
+=========================================================================
+Document date: 17 December 2026
+Scope: backend AI/LLM layer, embeddings, retrieval/RAG, multimodal model integration,
+prompting, structured output, tracing, fallbacks, guardrails and evaluation.
+
+This document lists every generative-AI / LLM-engineering concept actually implemented
+in the codebase, where it lives, and how it behaves. The project is designed to work
+with NO API keys and NO model downloads: in that case deterministic offline logic runs
+and every output is labelled as offline/rule-based or synthetic. A real model is used
+when configured and reachable, and its provenance is always recorded.
+
+
+1. CORE PRINCIPLE: REAL MODEL OR EXPLICIT OFFLINE FALLBACK
+---------------------------------------------------------
+- No silent pretending. Every generation carries provider, model id, prompt version,
+  latency, token usage and cost (or a clear "offline"/"synthetic" marker).
+- When no LLM provider is configured, `app.llm.llm.available` is False and calls raise
+  `LLMUnavailable`; callers fall back to deterministic rules rather than faking a model.
+- Machine-extracted media observations carry `is_synthetic` and `extraction_engine`.
+  Synthetic stand-ins (`kautilya-offline-mock`) are never presented as real tool output.
+- In the default/auto configuration the platform still submits, ingests, correlates,
+  clusters, debriefs and answers questions offline.
+
+Key files:
+  backend/app/llm/client.py        LLM facade, tracing, JSON parsing, token estimates
+  backend/app/llm/providers.py     Provider abstraction, HTTP integration, retries, pricing
+  backend/app/core/config.py       Provider/model/prompt/retrieval settings
+
+
+2. MULTI-PROVIDER API INTEGRATION
+---------------------------------
+Concept: one internal `LLM` interface over several interchangeable model back-ends.
+
+Providers implemented in `app/llm/providers.py`:
+- Groq (OpenAI-compatible REST API, cloud):
+    POST {groq_base_url}/chat/completions       text + vision chat
+    POST {groq_base_url}/audio/transcriptions   Whisper speech-to-text
+    GET  {groq_base_url}/models                 health/model check
+- Google Gemini (Generative Language API, cloud):
+    POST {gemini_base_url}/models/{model}:generateContent
+    GET  {gemini_base_url}/models               health/model check
+    Translates internal chat messages to Gemini `contents` / `systemInstruction` /
+    `generationConfig` shapes; supports `responseMimeType: application/json`.
+- Ollama (local daemon, OpenAI-compatible /v1/chat/completions):
+    Fully offline/local inference when the requested model is installed.
+- "offline": not a provider; sentinel returned when nothing is configured.
+
+Selection (`providers.resolve()`):
+- `llm_provider = auto` tries configured providers in order: groq -> gemini -> ollama;
+  Ollama counts as configured only if the daemon answers AND the model is installed.
+- `llm_provider = offline|none|rule` forces deterministic mode.
+- An explicit provider name is used only if actually configured; otherwise offline.
+
+API integration practices:
+- `httpx` for all model HTTP calls; base URLs and model ids come from settings/env.
+- API keys stay server-side (environment settings); marked `configured` only when set.
+- Request controls: `model`, `messages` roles (system/user), `temperature`,
+  `max_tokens`, `response_format={"type":"json_object"}` / Gemini JSON MIME type,
+  `timeout` (`llm_timeout_seconds`, default 45 s).
+- Retry logic in `request()`:
+    * retries network errors and retryable HTTP statuses 408/409/425/429/500/502/503/504
+    * bounded attempts (`llm_max_retries`, default 3)
+    * exponential backoff (`llm_retry_backoff_seconds`, default 0.75 s)
+    * honours provider `Retry-After` header
+    * raises explicit `LLMError` for exhausted retries or rate limiting (HTTP 429)
+- Health probes / provider inventory:
+    * `Provider.health()` does a cheap live reachability/model availability check
+    * `providers.inventory(probe=True)` feeds API/UI status
+    * `LLM.status()` / `LLM.health()` report active provider and prompt version
+- Image inputs: base64 data URIs (`data:{mime};base64,...`) or Gemini `inline_data`.
+- Audio inputs: multipart file upload (Groq Whisper) or inline audio data (Gemini).
+
+
+3. MODEL ROUTING / CAPABILITY NEGOTIATION
+------------------------------------------
+- Separate model ids per capability: text model, vision model, audio model.
+- `LLM.supports_vision()` / `LLM.supports_audio()` gate model-dependent features.
+- When capacity/keys are missing, the caller skips or uses deterministic extraction;
+  it does not crash ingestion or discard evidence.
+- Automatic downgrade is explicit in API/UI status (provider "offline",
+  embedding backend "hash", multimodal step mode "synthetic").
+
+
+4. PROMPT ENGINEERING AND PROMPT VERSIONING
+-------------------------------------------
+- Prompt versioning: `settings.llm_prompt_version = "kautilya-prompt-v2"` is stamped on
+  every traced `Generation` and persisted with generated dossier analysis outputs.
+- Prompt roles: system instruction defines role, safety limits and response schema;
+  user content carries the source text, question or context.
+- Domain prompts:
+  * Claim/entity extraction (`services/extraction.py`, EXTRACTION_PROMPT):
+    JSON-only output with `claims` and `entities`; verbatim/near-verbatim claims;
+    explicit "only extract what is present", "do not infer guilt, identity or intent",
+    "never invent names, places or events".
+  * Vision captioning (`services/media.py` and `services/multimodal.py`,
+    VISION_PROMPT): neutral, factual description of visible objects/setting/vehicles/
+    signage; no speculation about identity, intent or guilt; never identify a person.
+  * Analyst system prompt (`api/routes/dossiers.py`, ANALYST_SYSTEM): decision-support
+    only, no invented facts, separate reported vs inferred, surface contradictions and
+    gaps, human makes every judgement.
+  * ICD 203 structured debrief/chat prompts (DEBRIEF_PROMPT, CHAT_PROMPT): mandatory
+    six-section response schema in fixed order:
+      OBSERVED INFORMATION
+      MACHINE-GENERATED OBSERVATIONS
+      ANALYTIC ASSESSMENTS
+      CONTRARY INFORMATION
+      ALTERNATIVE EXPLANATIONS
+      INFORMATION GAPS
+    Plus citation discipline: every factual statement must use a citation token copied
+    verbatim from the supplied CITED MATERIAL block; never invent a citation; if no
+    citation exists, do not state the claim.
+  * Transcription prompt for Gemini audio: "Transcribe this audio verbatim. Return only
+    the transcript text."
+- Grounding/anti-hallucination prompt patterns: "use only the supplied material",
+  supplied context includes only retrieved chunks, citation tokens restricted to those
+  in context, probabilistic wording required for assessments, at least one innocent
+  alternative explanation requested.
+- Context budgeting/truncation: report extraction text capped (e.g. 8000 chars),
+  dossier context capped (e.g. 16000 chars), prompt context capped (e.g. 12000 chars),
+  stored report text enrichment capped (20000 chars).
+- Sampling controls: low temperature for factual work (0.1–0.2), max tokens bounded.
+
+
+5. STRUCTURED OUTPUT / JSON MODE
+--------------------------------
+- `LLM.chat_json()` requests JSON mode (`json_mode=True` -> provider JSON response mode),
+  strips markdown code fences if a model wraps JSON, parses with `json.loads`, and raises
+  `LLMError` if invalid.
+- Extraction validates the payload shape: must be an object; filters claim/entity items
+  to expected fields; normalises entity types to an allow-list; caps text lengths.
+- Deterministic gazetteer/heuristic entities are ALWAYS merged with LLM entities so
+  place/object coverage does not depend on the model.
+- If LLM extraction fails or returns no claims, `heuristics.extract_claims()` provides
+  rule-based claims and the extraction version records `rules-v1` instead of the model.
+- ICD 203 section structure is enforced as a mandatory response schema and validated
+  downstream (section checks in verification scripts; citation validator).
+
+
+6. EMBEDDINGS
+-------------
+Concept: convert report chunks/text into dense vectors for semantic similarity.
+
+Two interchangeable back-ends (`app/analysis/embeddings.py`), same interface and
+dimension (default 384), L2-normalised:
+- neural: `sentence_transformers` model (default
+  `sentence-transformers/all-MiniLM-L6-v2`) when installed and available; genuine
+  semantic similarity (`normalize_embeddings=True`).
+- hash fallback: `kautilya-hash-v1` deterministic feature-hashing vector:
+    * tokenises Unicode words (including Devanagari range)
+    * hashes each token with BLAKE2b to a bucket + sign
+    * counts token occurrences (signed), L2-normalises
+    * stable across runs/processes, no download needed; lexical overlap only, not
+      neural semantics, and explicitly described as such by `embeddings.describe()`
+- `embedding_backend = auto|neural|hash`; `active_model()` reports which is in force.
+- Every stored embedding/chunk records its model name and dimension so incompatible
+  vectors are never silently compared (`model_consistent` guard in retrieval;
+  correlation only uses active model vectors).
+- Cosine similarity utility (`cosine`) is shared by correlation, reconciliation and
+  retrieval.
+
+Where embeddings are used:
+- Correlation engine ("Grinder", `app/analysis/correlation.py`): weighted 6-signal pair
+  score — semantic (0.30, cosine), entities (0.25, Jaccard), location (0.20, haversine
+  decay or token Jaccard), temporal (0.10, exponential decay over 96 h window),
+  category (0.10), shared evidence hash (0.05 with floor 0.85). Reports above candidate
+  threshold 0.55 become proposals; above machine threshold 0.72 they link into one
+  dossier (pending human ratification). Shared identical files are marked
+  `shared_source` dependency, not independent corroboration.
+- Contradiction/reconciliation: lexical polarity plus embedding similarity to flag
+  conflicting claims (heuristic, labelled as such).
+- RAG chunk indexing and query retrieval (see next section).
+
+
+7. VECTOR STORE INTEGRATION (CHROMADB OVER REST)
+------------------------------------------------
+Files: `app/services/vector_index.py`, `app/services/rag.py`.
+
+- The platform talks to the ChromaDB service via its v2 REST API using `httpx`
+  (not the heavy Python `chromadb` client):
+    heartbeat probe, collection lookup/create (`get_or_create`, preference cosine HNSW
+    space), upsert vectors+documents+metadata, delete ids, query nearest neighbours
+    with metadata `where` filters.
+- Collection: `kautilya_evidence`; one vector per evidence chunk.
+- Metadata stored per chunk: submission id, reference code, chunk kind, label,
+  timestamp bounds, page number, embedding model, synthetic flag.
+- Graceful degradation: if Chroma is unreachable, the same vectors are stored inline in
+  PostgreSQL (`evidence_chunks.vector`) and exact cosine search back-fills results.
+  Retrieval never breaks just because the vector service is down.
+
+
+8. CHUNKING AND RAG (RETRIEVAL-AUGMENTED GENERATION)
+----------------------------------------------------
+Concept: index evidence into small retrievable passages; retrieve relevant passages for
+a question; place them in the prompt as the ONLY citable context; generate/answer;
+validate citations against retrieved chunks.
+
+Ingestion/chunk construction (`rag._chunk_specs` / `index_submission`):
+- Chunk kinds: report body, each extracted claim, each timestamped/sectioned machine
+  observation (OCR text, transcript, frame caption, metadata, document page).
+- Min chunk chars 12, max 1600; each chunk embedded with active embedding model and
+  mirrored to Chroma.
+- Every chunk carries a strict citation token combining report reference code with
+  timestamp (`[RPT-AB12 @ 00:42]`) or page (`[RPT-AB12 p.3]`), plus synthetic marker.
+- `ensure_indexed()` lazily indexes submissions ingested before the RAG layer existed.
+
+Hybrid retrieval (`rag.hybrid_search`):
+- Vector pass: Chroma query (n_results ~ max(3k, 12)) filtered to dossier submissions;
+  exact cosine back-fill when Chroma misses/down.
+- Only chunks whose embedding_model matches the current active model contribute vector
+  scores; stale-model chunks are keyword-only and flagged `model_consistent=False`.
+- Keyword pass: Okapi BM25 over chunk tokens (k1=1.5, b=0.75), normalised to [0,1].
+- Score fusion: weighted sum `rag_vector_weight=0.65` * vector + `rag_keyword_weight=0.35`
+  * keyword; returns top-k `Retrieval` objects with provenance fields.
+- `format_context()` renders passages with citation tokens and synthetic notices for
+  prompt inclusion; `citation_tokens()` lists allowed tokens.
+
+
+9. RETRIEVAL-GROUNDED ASSISTANT AND DEBRIEF (RAG PIPELINE)
+-----------------------------------------------------------
+File: `app/api/routes/dossiers.py`.
+
+Dossier debrief (`POST /dossiers/{id}/debrief`):
+1. Load dossier submissions, retrieve relevant passages with hybrid search (k=10).
+2. Build ICD 203 prompt with retrieved context (fallback to dossier text summary if no
+   chunks), system prompt, optional analyst focus.
+3. Call `llm.chat_traced` (slower, JSON/trace metadata) or offline fallback.
+4. Parse six ICD 203 sections, attach citations, validate citations against retrieved
+   tokens (`citation_validation`), record `AnalysisResult` with trace metadata
+   (provider, model, prompt_version, latency, token usage, retrieved count, generator).
+5. Store output in dossier analysis and audit analyst/analyst details.
+
+Dossier chat (`POST /dossiers/{id}/chat`):
+- Hybrid retrieval over dossier chunks (k=8) -> sources list with citation labels.
+- System prompt + CHAT_PROMPT + "CITED MATERIAL (cite only these tokens)" context.
+- Traced generation; citation validation rejects fabricated citations (invalid list)
+  and reports uncited answers.
+- Offline deterministic reply (`_offline_chat`): not a model answer; builds six-section
+  template from retrieved sources only, states plain retrieval-only limitations, and is
+  marked fallback (`provider="offline"`, `is_fallback=True`, `fallback_reason`).
+- Offline debrief (`_offline_debrief`): deterministic six-section debrief from dossier
+  metadata/claims/observations with explicit "offline/rule-engine" labelling.
+- Human-in-the-loop framing: assistant is decision-support; every answer grounded in
+  retrieved evidence or says info is missing; no autonomous action.
+
+Concept distinctions used:
+- Retrieval vs generation separated (retrieval result is inspectable/source-labelled).
+- Prompt-injected context with strict citation tokens; output citation verification.
+- Model fallback provenance stored alongside generated text.
+- No agent tool-calling loop or autonomous planning; single-turn grounded generation.
+
+
+10. MULTIMODAL GENERATIVE-AI INTEGRATION
+----------------------------------------
+Files: `app/services/media.py`, `app/services/multimodal.py`,
+`app/services/asr.py`, `app/services/ocr.py`, `app/services/frames.py`.
+
+Vision / image captioning:
+- Cloud vision models via `llm.describe_image(image_bytes, mime, VISION_PROMPT)`
+  (Groq llama-4-scout, Gemini flash, local Ollama llava when configured/available);
+  base64 data-URI or inline data.
+- Produces descriptive observations (image/frame captions) with engine name
+  (`groq-vision`, `gemini`, `ollama`, or `kautilya-offline-mock`) and `is_synthetic`.
+- Guardrail prompt: no identity, no intent/guilt speculation, never identify people.
+
+Speech recognition:
+- Local ASR: `faster-whisper` (CTranslate2 Whisper), default model `base`,
+  CPU/int8, lazy-loaded/cached; audio decoded to 16 kHz mono float32 via FFmpeg,
+  transcribed with timestamps/segments/language detection.
+- Cloud alternative: `llm.transcribe` (Groq Whisper large-v3, Gemini audio) when
+  configured.
+- Outputs timestamped transcript observations; speakers not identified, only turn
+  boundaries/timestamps; no nationality/affiliation inference from voice.
+- Offline failure: explicit "ASR unavailable" synthetic-marked observation only if no
+  local/remote ASR; real transcripts marked `is_synthetic=False`.
+
+OCR / document understanding:
+- Tesseract via pytesseract (`services/ocr.py`) for visible text on images and video
+  keyframes, structured words/lines/confidences; not generative, deterministic tool.
+- Documents: pypdf (PDF), python-docx (DOCX), text/CSV/XLSX parsing; scanned PDFs use
+  OCR when no text layer; page references preserved for citations.
+- Video: FFmpeg/OpenCV metadata probes and keyframe extraction; frame captioning/OCR.
+- Every observation links to exact evidence/frame/time/page and carries
+  `extraction_engine`, `is_synthetic`, confidence, limitations/guardrail notices.
+
+Offline synthetic stand-in:
+- When a real tool is unavailable, `multimodal.py` creates clearly labelled synthetic
+  observations (`ENGINE_MOCK = "kautilya-offline-mock"`, `is_synthetic=True`,
+  lower/zero confidence, notice text stating the engine was unavailable).
+- Never presented as a real reading; UI/API surface the engine and synthetic flag.
+- Capability detection (`services/capabilities.py`) probes presence/paths of FFmpeg,
+  ffprobe, Tesseract, OpenCV, Pillow, pypdf, python-docx, pytesseract,
+  sentence-transformers, Chroma, faster-whisper, whisper and reports per-step
+  real-vs-synthetic mode (`/api/v1/...` capabilities status in API/UI).
+
+
+11. GENERATIVE-AI OBSERVABILITY, TRACING AND COST ACCOUNTING
+-----------------------------------------------------------
+File: `app/llm/client.py`, `app/llm/providers.py`, `app/observability/metrics.py`.
+
+- `Generation` dataclass is the provenance record attached to traced calls:
+  text, provider, model_id, prompt_version, latency_ms, prompt_tokens,
+  completion_tokens, cost_usd, is_fallback, fallback_reason.
+- Token accounting: uses provider-reported usage when present; otherwise estimates
+  prompt/completion tokens from character count / 4 and marks cost from a published
+  price table keyed by model substring; unknown pricing returns None (never guessed).
+- Latency measurement with `time.perf_counter`; wall-clock ms recorded.
+- Prometheus metrics: LLM generation observations (provider/model/latency/tokens/cost)
+  and failures; OCR/ASR availability counters; job/worker metrics.
+- Persisted trace fields: `DossierVersion.prompt_version`, `model_version`;
+  `AnalysisResult` stores provider/model/prompt_version/token counts/retrieved count;
+  `DerivedArtefact` stores tool_name/tool_version/model_version/confidence;
+  submission `integrity.pipeline.embedding_model` and extraction version record the
+  processing engine; media observations store extraction_engine/is_synthetic.
+- Health endpoints report provider availability/model reachability/probe info.
+- Audit log records analyst AI-assisted actions and link decisions (append-only).
+
+
+12. FALLBACK AND RELIABILITY ENGINEERING FOR AI
+------------------------------------------------
+- Provider absent/unreachable -> offline rule engine; no crash, no fake model claim.
+- LLM extraction error -> heuristic claims/gazetteer extraction; claim/entity rows still
+  produced with `extraction_version`; ingestion completes.
+- Embedding model absent -> deterministic feature hashing; semantic similarity degrades
+  to lexical overlap and status tells the operator.
+- Vector service unreachable -> Postgres inline cosine retrieval.
+- Embedding model changed -> old chunks keyword-retrievable, not mis-compared.
+- Vision/audio model failure -> skip enrichment or labelled synthetic fallback;
+  evidence bytes always preserved.
+- Generation failures instrumented; timeouts/retries/backoff/rate-limit handling.
+- Background job queue with retries/dead-letter/heartbeats; in auto mode if no live
+  worker serves the queue, ingestion runs inline so reports are not stranded.
+- Every pipeline failure marks the submission failed with reason while preserving
+  evidence and original files (no destructive merge).
+
+
+13. SAFETY, GUARDRAILS AND RESPONSIBLE-AI ENGINEERING
+-----------------------------------------------------
+File: `app/analysis/guardrails.py` plus prompt-level rules and review workflow.
+
+- Prohibited analyses enforced in code: facial recognition, face matching,
+  speaker identification, nationality/ethnicity/religion/affiliation inference from
+  voice or appearance, guilt/identity conclusions by automation.
+- Two-layer guardrails:
+  * Prompt-level: system/vision/extraction instructions forbid identity/intent/guilt
+    inference and invented facts.
+  * Output-level: `guardrails.scrub(text)` scans generated/observed text for prohibited
+    attribution patterns, returning `(safe_text, redacted_flag)`; observation corrections
+    are checked and rejected if they breach guardrails.
+- Epistemic classification (applied on observation write path):
+  * `detection`: measurable extractions (OCR text, transcript segment, timestamps,
+    container metadata).
+  * `interpretation`: descriptive captions (image/frame/scene) that could be wrong.
+  * `identification`: human-analyst-only; automated paths NEVER return identification.
+- Human review workflow: machine observations can be reviewed, corrected or rejected;
+  corrections preserve the analyst original text and machine original, every decision
+  audited; human analyst owns final judgement.
+- Data/provenance labelling:
+  * synthetic outputs flagged `is_synthetic=True` and `extraction_engine`.
+  * source vetting feeds Admiralty source reliability grading.
+  * claims/observations carry extraction version, modality, stated certainty.
+  * shared-source evidence flagged as dependency not corroboration.
+- No AI-generated threat score to rank people/dossiers; anomaly/flood alerts are
+  algorithmic prompts for human review, never suppress reports and state their
+  limitations.
+- Security: API keys env-only/server-side; analyst/citizen auth with role separation;
+  audit events; least privilege; untrusted input treated as data inside prompts, output
+  citations checked against retrieved set; no model training on citizen data.
+
+
+14. EVALUATION AND VERIFICATION OF AI COMPONENTS
+------------------------------------------------
+Scripts in `scripts/` verify the AI stack with and without models:
+- verify_rag.py: chunk retrieval, hybrid ranking, grounded chat, citation validation,
+  ICD 203 sections, vector index fallback, offline chat/debrief.
+- verify_multimodal.py: ingestion + real/synthetic observations, engine labels,
+  OCR/Whisper/vision fallbacks, no face/identity inference.
+- verify_grinder.py / verify_reconciliation.py / verify_clustering.py: correlation
+  scoring, shared-source vs independent corroboration, contradiction preservation,
+  clustering thresholds/union-find, flood alert labelling.
+- verify_e2e.py: full citizen submit -> ingest -> correlate -> dossier -> analyst chat
+  -> citations -> link decision -> audit -> PDF export lifecycle.
+- verify_verification.py, verify_workstation.py, verify_lab.py, verify_jobs.py,
+  benchmark.py: workflow, review, queue/worker and benchmark checks (offline
+  deterministic path passes with no API keys).
+- Deterministic fallbacks make tests reproducible; model-dependent paths skip or fall
+  back cleanly with explicit markers.
+
+Existing tests explicitly assert: no fabricated citations, offline reply labelled,
+machine proposal never auto-accepted, synthetic observations marked, shared file not
+treated as corroboration, flood alert non-suppressing/algorithmic, review decisions
+audited.
+
+
+15. CONCEPTS DELIBERATELY NOT USED
+----------------------------------
+- No model fine-tuning/training on platform data; no custom-trained weights.
+- No facial recognition, biometric identification, voice-print/speaker identification,
+  or nationality/affiliation inference.
+- No autonomous multi-step agent/tool-execution loop; the assistant is a grounded
+  retrieval + single generation call with deterministic offline fallback.
+- No hidden chain-of-thought storage: prompts request structured analyst-facing sections
+  and citations, not private reasoning traces.
+- No vector embeddings without model metadata: incompatible models are never silently
+  compared.
+- No synthetic output presented as real tool output.
+
+
+16. SOURCE FILE MAP
+-------------------
+backend/app/llm/providers.py          providers, HTTP integration, retries, pricing, health
+backend/app/llm/client.py             LLM facade, traced generations, chat_json, tokens
+backend/app/core/config.py            provider/model/prompt/embedding/RAG settings
+backend/app/analysis/embeddings.py    neural + feature-hash embeddings, cosine
+backend/app/services/rag.py           chunking, hybrid BM25+vector retrieval, citations
+backend/app/services/vector_index.py  ChromaDB v2 REST client with Postgres fallback
+backend/app/services/extraction.py    LLM JSON extraction prompt + heuristics merge
+backend/app/services/media.py         media enrichment via vision/transcription
+backend/app/services/multimodal.py    observation generation, real/synthetic labelling
+backend/app/services/asr.py           faster-whisper local ASR + status
+backend/app/services/ocr.py           Tesseract OCR wrapper
+backend/app/services/capabilities.py  runtime tool detection and real/synthetic report
+backend/app/services/observations.py  observation write path, epistemic class, metadata
+backend/app/analysis/guardrails.py    prohibited analyses, scrub, epistemic classes
+backend/app/analysis/correlation.py   multi-signal correlation using embeddings/entities
+backend/app/analysis/reconciliation.py contradiction detection with embeddings/polarity
+backend/app/analysis/clustering.py   dossier formation/absorb/retire logic
+backend/app/api/routes/dossiers.py    ICD 203 prompts, debrief/chat RAG, offline modes
+backend/app/observability/metrics.py  Prometheus LLM/OCR/ASR/job metrics
+backend/app/services/jobs.py          background jobs, inline fallback, worker health
+scripts/verify_*.py, benchmark.py     AI/multimodal/RAG/end-to-end verification
+
+
+APPENDIX — HOST TOOL REALITY CHECK (probed 17 December 2026)
+------------------------------------------------------------
+- OpenCV: REAL. Python `cv2` 5.1.0 (`opencv-python-headless`) imports and performs
+  image encode/decode/color conversion successfully.
+- Tesseract OCR: REAL. Binary at `C:\Program Files\Tesseract-OCR\tesseract.exe`,
+  tesseract 5.4.0.20240606, pytesseract 0.3.13; OCR of a generated PNG returned
+  "KAUTILYA TEST 42".
+- Whisper (ASR): REAL local inference. `faster-whisper` 1.2.1 installed, model
+  `Systran/faster-whisper-base` cached under `F:\kautilya\cache\huggingface` (HF_HOME),
+  CPU/int8; transcribed a generated WAV as "Cautily a test report. Suspicious vehicle
+  near the customs gate." with detected language en (0.986). Groq cloud Whisper not
+  configured.
+- LLM provider: OFFLINE on this host (no Groq/Gemini keys; Ollama daemon reachable but
+  configured llama3.1:8b model not installed). Offline deterministic extraction/debrief/
+  chat paths are active.
+- Embeddings: deterministic `kautilya-hash-v1` fallback active (sentence-transformers
+  not installed); 384-dim L2-normalised. Vector store: Chroma REST service used when
+  reachable, with PostgreSQL inline cosine fallback.

@@ -30,13 +30,31 @@ CHANNELS = ("portal", "api", "open_source", "stream", "replay")
 SUBMISSION_STATUS = ("received", "validated", "quarantined", "processing", "processed", "failed")
 DOSSIER_STATUS = ("open", "under_review", "approved", "closed")
 REVIEW_STATE = ("proposed", "machine_matched", "analyst_confirmed", "rejected")
-LINK_STATUS = ("candidate", "accepted", "rejected")
-GALLERY_KIND = ("gallery", "persons_of_interest")
-GALLERY_STATUS = ("active", "retired")
-ENTRY_STATUS = ("machine_generated", "analyst_ratified", "retired", "rejected")
-MATCH_STATUS = ("candidate", "machine_matched", "analyst_confirmed", "rejected", "deferred")
-SEARCH_TRIGGER = ("automatic", "analyst")
+LINK_STATUS = ("candidate", "machine_matched", "accepted", "rejected")
 RUN_STATUS = ("running", "completed", "failed")
+EVIDENCE_KINDS = ("text", "image", "audio", "video", "document", "other")
+CITIZEN_STATUS = ("pending_verification", "active", "suspended")
+CHECK_TYPES = ("identity", "background")
+CHECK_STATUS = ("pending", "passed", "failed", "review")
+
+# ---- multimodal observation vocabularies (Phase 1) -------------------------
+OBSERVATION_MODALITIES = ("visual", "audio", "text", "document", "container")
+OBSERVATION_TYPES = (
+    "container_metadata",
+    "frame_caption",
+    "scene_change",
+    "transcript_segment",
+    "ocr_line",
+    "image_caption",
+    "exif_metadata",
+    "document_text",
+    "document_page",
+    "audio_metadata",
+)
+OBSERVATION_STATUS = ("machine_generated", "analyst_reviewed", "analyst_corrected", "rejected")
+
+# ---- retrieval chunk vocabulary (Phase 2) ----------------------------------
+CHUNK_KINDS = ("report", "claim", "observation", "evidence")
 
 EMPTY_OBJECT = text("'{}'::jsonb")
 EMPTY_ARRAY = text("'[]'::jsonb")
@@ -69,6 +87,33 @@ class User(IdMixin, CreatedMixin, Base):
     clearance: Mapped[int] = mapped_column(Integer, server_default="0")
     jurisdiction: Mapped[str | None] = mapped_column(String(64))
     is_active: Mapped[bool] = mapped_column(server_default=text("true"))
+    # Officer login. NULL for service accounts that never sign in interactively.
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    # ---- authentication hardening (Phase 6 §22) ---------------------------
+    failed_logins: Mapped[int] = mapped_column(Integer, server_default="0")
+    locked_until: Mapped[datetime | None]
+    last_login_at: Mapped[datetime | None]
+    # Multi-factor sign-in. The secret is base32 (a TOTP seed); it is only ever
+    # set through the audited enrolment flow and never returned except once.
+    mfa_secret: Mapped[str | None] = mapped_column(String(64))
+    mfa_enabled: Mapped[bool] = mapped_column(server_default=text("false"))
+    # A hash of the most recently accepted TOTP step, so a code cannot be replayed.
+    mfa_last_step: Mapped[int | None] = mapped_column(Integer)
+
+
+class AnalystSession(IdMixin, CreatedMixin, Base):
+    """A signed-in officer session. Only a hash of the cookie token is stored."""
+
+    __tablename__ = "analyst_sessions"
+    __table_args__ = (CheckConstraint("length(token_hash) = 64", name="token_hash_length"),)
+
+    analyst_id: Mapped[uuid.UUID] = fk("users.id")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime]
+    last_seen_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    revoked_at: Mapped[datetime | None]
+    ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(255))
 
 
 class Dossier(IdMixin, CreatedMixin, Base):
@@ -133,11 +178,28 @@ class Submission(IdMixin, CreatedMixin, Base):
     integrity: Mapped[dict] = mapped_column(server_default=EMPTY_OBJECT)
     dossier_id: Mapped[uuid.UUID | None] = fk("dossiers.id")
     collector_run_id: Mapped[uuid.UUID | None] = fk("collector_runs.id")
+    # Portal intake (citizen reports); NULL for the other channels.
+    citizen_id: Mapped[uuid.UUID | None] = fk("citizens.id")
+    reference_code: Mapped[str | None] = mapped_column(String(24), unique=True)
+    title: Mapped[str | None] = mapped_column(String(200))
+    category: Mapped[str | None] = mapped_column(String(48))
+    incident_at: Mapped[datetime | None]
+    incident_location: Mapped[str | None] = mapped_column(String(300))
+    # ---- data governance (Phase 6 §24) ------------------------------------
+    # A legal hold freezes a submission: it is exempted from any retention-based
+    # deletion until the hold is explicitly released by an administrator.
+    legal_hold: Mapped[bool] = mapped_column(server_default=text("false"))
+    retention_class: Mapped[str] = mapped_column(String(32), server_default="standard")
+    retention_until: Mapped[datetime | None]
 
 
 class EvidenceItem(IdMixin, CreatedMixin, Base):
     __tablename__ = "evidence_items"
-    __table_args__ = (CheckConstraint("length(sha256) = 64", name="sha256_length"),)
+    __table_args__ = (
+        CheckConstraint("length(sha256) = 64", name="sha256_length"),
+        CheckConstraint(one_of("kind", EVIDENCE_KINDS), name="kind_valid"),
+        UniqueConstraint("submission_id", "sha256"),
+    )
 
     submission_id: Mapped[uuid.UUID] = fk("submissions.id")
     storage_key: Mapped[str] = mapped_column(String(512))
@@ -146,6 +208,11 @@ class EvidenceItem(IdMixin, CreatedMixin, Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     source_metadata: Mapped[dict] = mapped_column(server_default=EMPTY_OBJECT)
     retention_class: Mapped[str] = mapped_column(String(32), server_default="standard")
+    original_filename: Mapped[str | None] = mapped_column(String(255))
+    kind: Mapped[str] = mapped_column(String(16), server_default="other")
+    caption: Mapped[str | None] = mapped_column(Text)
+    # Original evidence is never deleted while a legal hold is in force (§24).
+    legal_hold: Mapped[bool] = mapped_column(server_default=text("false"))
 
 
 class DerivedArtefact(IdMixin, CreatedMixin, Base):
@@ -163,6 +230,97 @@ class DerivedArtefact(IdMixin, CreatedMixin, Base):
     tool_version: Mapped[str | None] = mapped_column(String(64))
     model_version: Mapped[str | None] = mapped_column(String(64))
     confidence: Mapped[float | None] = mapped_column(Float)
+
+
+class SubmissionEmbedding(IdMixin, CreatedMixin, Base):
+    """One dense vector per submission, used by the correlation engine.
+
+    Stored as JSONB so the prototype needs no extension; the vector is small
+    (a few hundred dimensions) and only ever read back whole.
+    """
+
+    __tablename__ = "submission_embeddings"
+
+    submission_id: Mapped[uuid.UUID] = fk("submissions.id")
+    model: Mapped[str] = mapped_column(String(64))
+    dim: Mapped[int] = mapped_column(Integer)
+    doc_text: Mapped[str] = mapped_column(Text)
+    vector: Mapped[list] = mapped_column(server_default=EMPTY_ARRAY)
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class MediaObservation(IdMixin, CreatedMixin, Base):
+    """One structured observation derived from an evidence item.
+
+    This is the unified schema every modality collapses into: a container probe,
+    a keyframe caption, a transcript segment, an OCR line or a document page all
+    become rows here. Each row points back at the original evidence item by
+    ``evidence_id`` and repeats that item's SHA-256 in ``source_sha256``, so a
+    derivative can always be traced to the exact immutable bytes it came from
+    without those bytes ever being modified. ``is_synthetic`` marks an
+    observation produced by the deterministic offline engine rather than a real
+    extraction tool, so the distinction is never lost.
+    """
+
+    __tablename__ = "media_observations"
+    __table_args__ = (
+        CheckConstraint(one_of("review_status", OBSERVATION_STATUS), name="review_status_valid"),
+        CheckConstraint("confidence IS NULL OR (confidence >= 0 AND confidence <= 1)", name="confidence_range"),
+    )
+
+    evidence_id: Mapped[uuid.UUID] = fk("evidence_items.id")
+    submission_id: Mapped[uuid.UUID] = fk("submissions.id")
+    observation_code: Mapped[str] = mapped_column(String(32), index=True)
+    modality: Mapped[str] = mapped_column(String(16))
+    observation_type: Mapped[str] = mapped_column(String(32), index=True)
+    media_type: Mapped[str] = mapped_column(String(128))
+    # Seconds into the media (video/audio) — NULL for stills and documents.
+    timestamp_start: Mapped[float | None] = mapped_column(Float)
+    timestamp_end: Mapped[float | None] = mapped_column(Float)
+    page_number: Mapped[int | None] = mapped_column(Integer)
+    observation_text: Mapped[str] = mapped_column(Text)
+    extraction_method: Mapped[str] = mapped_column(String(64))
+    extraction_engine: Mapped[str] = mapped_column(String(64))
+    confidence: Mapped[float | None] = mapped_column(Float)
+    review_status: Mapped[str] = mapped_column(String(32), server_default="machine_generated")
+    is_synthetic: Mapped[bool] = mapped_column(server_default=text("false"))
+    source_sha256: Mapped[str] = mapped_column(String(64))
+    # Storage keys of derivative objects (thumbnails, extracted frames) in object storage.
+    derivative_keys: Mapped[list] = mapped_column(server_default=EMPTY_ARRAY)
+    data: Mapped[dict] = mapped_column(server_default=EMPTY_OBJECT)
+
+
+class EvidenceChunk(IdMixin, CreatedMixin, Base):
+    """One retrievable passage of evidence, for hybrid (vector + keyword) RAG.
+
+    A submission is split into chunks: the report body, each extracted claim and
+    each timestamped observation. The chunk keeps its vector inline (JSONB, so no
+    extension is needed) and a ``chroma_id`` mirrors it into ChromaDB when that
+    service is reachable. ``reference_code`` plus ``timestamp_start`` /
+    ``page_number`` give every chunk a precise citation token, so a retrieved
+    passage can always be traced back to the second of a video or the page of a
+    document.
+    """
+
+    __tablename__ = "evidence_chunks"
+    __table_args__ = (CheckConstraint(one_of("chunk_kind", CHUNK_KINDS), name="chunk_kind_valid"),)
+
+    submission_id: Mapped[uuid.UUID] = fk("submissions.id")
+    evidence_id: Mapped[uuid.UUID | None] = fk("evidence_items.id")
+    dossier_id: Mapped[uuid.UUID | None] = fk("dossiers.id")
+    observation_id: Mapped[uuid.UUID | None] = fk("media_observations.id")
+    reference_code: Mapped[str | None] = mapped_column(String(64), index=True)
+    chunk_kind: Mapped[str] = mapped_column(String(24), index=True)
+    source_ref: Mapped[str | None] = mapped_column(String(64))
+    label: Mapped[str | None] = mapped_column(String(160))
+    timestamp_start: Mapped[float | None] = mapped_column(Float)
+    timestamp_end: Mapped[float | None] = mapped_column(Float)
+    page_number: Mapped[int | None] = mapped_column(Integer)
+    embedding_model: Mapped[str] = mapped_column(String(64))
+    vector: Mapped[list] = mapped_column(server_default=EMPTY_ARRAY)
+    is_synthetic: Mapped[bool] = mapped_column(server_default=text("false"))
+    chroma_id: Mapped[str | None] = mapped_column(String(64))
+    text: Mapped[str] = mapped_column(Text)
 
 
 # ---- claims, entities and relationships ------------------------------------
@@ -237,80 +395,31 @@ class SubmissionLink(IdMixin, CreatedMixin, Base):
     decided_by: Mapped[uuid.UUID | None] = fk("users.id")
 
 
-# ---- face intelligence -----------------------------------------------------
-class FaceRecord(IdMixin, CreatedMixin, Base):
-    __tablename__ = "face_records"
+# ---- authentication support (Phase 6 §22) ----------------------------------
+class PasswordResetToken(IdMixin, CreatedMixin, Base):
+    """A single-use password-reset / account-recovery token.
 
-    evidence_id: Mapped[uuid.UUID] = fk("evidence_items.id")
-    media_offset_ms: Mapped[int | None] = mapped_column(Integer)
-    bbox: Mapped[dict] = mapped_column(server_default=EMPTY_OBJECT)
-    quality: Mapped[dict] = mapped_column(server_default=EMPTY_OBJECT)
-    template_ref: Mapped[str | None] = mapped_column(String(128))
-    model_name: Mapped[str] = mapped_column(String(64))
-    model_version: Mapped[str] = mapped_column(String(64))
-    entity_id: Mapped[uuid.UUID | None] = fk("entities.id")
+    Only the SHA-256 hash of the token is stored. ``subject_type`` is a small
+    polymorphic discriminator ('citizen' | 'user') so the same table serves both
+    portals. A token is retired the moment it is consumed or superseded.
+    """
 
+    __tablename__ = "password_reset_tokens"
+    __table_args__ = (CheckConstraint("length(token_hash) = 64", name="token_hash_length"),)
 
-class Gallery(IdMixin, CreatedMixin, Base):
-    """Case-scoped gallery or persons-of-interest list. A purpose is mandatory."""
-
-    __tablename__ = "galleries"
-    __table_args__ = (
-        CheckConstraint(one_of("kind", GALLERY_KIND), name="kind_valid"),
-        CheckConstraint(one_of("status", GALLERY_STATUS), name="status_valid"),
-    )
-
-    dossier_id: Mapped[uuid.UUID] = fk("dossiers.id")
-    name: Mapped[str] = mapped_column(String(160))
-    kind: Mapped[str] = mapped_column(String(32), server_default="gallery")
-    purpose: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(32), server_default="active")
-    created_by: Mapped[uuid.UUID | None] = fk("users.id")
+    subject_type: Mapped[str] = mapped_column(String(16), index=True)
+    subject_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime]
+    used_at: Mapped[datetime | None]
+    requested_ip: Mapped[str | None] = mapped_column(String(64))
 
 
-class GalleryEntry(IdMixin, CreatedMixin, Base):
-    __tablename__ = "gallery_entries"
-    __table_args__ = (CheckConstraint(one_of("status", ENTRY_STATUS), name="status_valid"),)
-
-    gallery_id: Mapped[uuid.UUID] = fk("galleries.id")
-    label: Mapped[str] = mapped_column(String(256))
-    face_record_id: Mapped[uuid.UUID | None] = fk("face_records.id")
-    entity_id: Mapped[uuid.UUID | None] = fk("entities.id")
-    source: Mapped[str | None] = mapped_column(Text)
-    rationale: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(32), server_default="machine_generated")
-    created_by: Mapped[uuid.UUID | None] = fk("users.id")  # NULL = created by a rule
-    review_date: Mapped[date | None] = mapped_column(Date)
-    expires_at: Mapped[datetime | None]
-
-
-class FaceSearch(IdMixin, CreatedMixin, Base):
-    __tablename__ = "face_searches"
-    __table_args__ = (CheckConstraint(one_of("trigger", SEARCH_TRIGGER), name="trigger_valid"),)
-
-    dossier_id: Mapped[uuid.UUID] = fk("dossiers.id")
-    gallery_id: Mapped[uuid.UUID] = fk("galleries.id")
-    query_face_id: Mapped[uuid.UUID] = fk("face_records.id")
-    actor_id: Mapped[uuid.UUID | None] = fk("users.id")  # NULL = automatic search
-    purpose: Mapped[str] = mapped_column(Text)
-    trigger: Mapped[str] = mapped_column(String(16), server_default="automatic")
-
-
-class FaceMatch(IdMixin, CreatedMixin, Base):
-    __tablename__ = "face_matches"
-    __table_args__ = (
-        CheckConstraint(one_of("status", MATCH_STATUS), name="status_valid"),
-        UniqueConstraint("search_id", "entry_id"),
-    )
-
-    search_id: Mapped[uuid.UUID] = fk("face_searches.id")
-    entry_id: Mapped[uuid.UUID] = fk("gallery_entries.id")
-    score: Mapped[float] = mapped_column(Float)
-    rank: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(32), server_default="candidate")
-    decided_by: Mapped[uuid.UUID | None] = fk("users.id")
-    decided_at: Mapped[datetime | None]
-    rationale: Mapped[str | None] = mapped_column(Text)
+# NOTE (§25): the legacy face_records / galleries / gallery_entries /
+# face_searches / face_matches tables and their models were removed. They were
+# verified unused by every route, service and frontend screen, and the product
+# must not perform facial identification, biometric matching or person
+# identification. Migration 0009 drops the tables; no live data referenced them.
 
 
 # ---- analysis, decisions and audit -----------------------------------------
@@ -340,6 +449,21 @@ class AnalystDecision(IdMixin, CreatedMixin, Base):
     new_state: Mapped[dict | None]
 
 
+class AnalystNote(IdMixin, CreatedMixin, Base):
+    """A free-text note an analyst attaches to a dossier.
+
+    Notes are the analyst's own working record. They are never fed to the
+    correlation engine and never change a dossier on their own — they are
+    attributed, timestamped and kept distinct from machine output.
+    """
+
+    __tablename__ = "analyst_notes"
+
+    dossier_id: Mapped[uuid.UUID] = fk("dossiers.id")
+    author_id: Mapped[uuid.UUID | None] = fk("users.id")
+    body: Mapped[str] = mapped_column(Text)
+
+
 class AuditEvent(Base):
     """Append-only, hash-chained audit log (the database blocks UPDATE, DELETE, TRUNCATE)."""
 
@@ -357,3 +481,69 @@ class AuditEvent(Base):
     correlation_id: Mapped[uuid.UUID | None]
     prev_hash: Mapped[str] = mapped_column(String(64))
     event_hash: Mapped[str] = mapped_column(String(64), unique=True)
+
+
+# ---- citizen portal: accounts and verification ------------------------------
+class Citizen(IdMixin, CreatedMixin, Base):
+    """A portal account holder. Full government ID numbers are never stored anywhere."""
+
+    __tablename__ = "citizens"
+    __table_args__ = (
+        CheckConstraint(one_of("status", CITIZEN_STATUS), name="status_valid"),
+        CheckConstraint("email = lower(email)", name="email_lowercase"),
+    )
+
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    phone: Mapped[str | None] = mapped_column(String(20))
+    full_name: Mapped[str] = mapped_column(String(160))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(32), server_default="pending_verification", index=True)
+    consent_version: Mapped[str | None] = mapped_column(String(32))
+    consented_at: Mapped[datetime | None]
+    failed_logins: Mapped[int] = mapped_column(Integer, server_default="0")
+    locked_until: Mapped[datetime | None]
+    last_login_at: Mapped[datetime | None]
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+    # ---- data governance (Phase 6 §24) ------------------------------------
+    # A portal self-service deletion/anonymisation request. The account is never
+    # erased while a legal hold or retention rule forbids it; the request is
+    # recorded and actioned by an administrator with an audit trail.
+    deletion_requested_at: Mapped[datetime | None]
+    anonymized_at: Mapped[datetime | None]
+
+
+class CitizenVerification(IdMixin, CreatedMixin, Base):
+    """One identity or background check for a citizen, run by a provider (a mock in development)."""
+
+    __tablename__ = "citizen_verifications"
+    __table_args__ = (
+        CheckConstraint(one_of("check_type", CHECK_TYPES), name="check_type_valid"),
+        CheckConstraint(one_of("status", CHECK_STATUS), name="status_valid"),
+        CheckConstraint("id_last4 IS NULL OR id_last4 ~ '^[0-9]{4}$'", name="id_last4_format"),
+    )
+
+    citizen_id: Mapped[uuid.UUID] = fk("citizens.id")
+    check_type: Mapped[str] = mapped_column(String(16))
+    provider: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    id_last4: Mapped[str | None] = mapped_column(String(4))
+    provider_ref: Mapped[str | None] = mapped_column(String(128))
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    expires_at: Mapped[datetime | None]
+    completed_at: Mapped[datetime | None]
+    details: Mapped[dict] = mapped_column(server_default=EMPTY_OBJECT)
+
+
+class CitizenSession(IdMixin, CreatedMixin, Base):
+    """A signed-in browser session. Only a hash of the cookie token is stored."""
+
+    __tablename__ = "citizen_sessions"
+    __table_args__ = (CheckConstraint("length(token_hash) = 64", name="token_hash_length"),)
+
+    citizen_id: Mapped[uuid.UUID] = fk("citizens.id")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime]
+    last_seen_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    revoked_at: Mapped[datetime | None]
+    ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(255))

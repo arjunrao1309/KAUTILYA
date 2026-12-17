@@ -1,0 +1,15 @@
+# Convenience wrapper so `docker compose up -d` works from the repository root.
+#
+# The real service definitions live in infra/docker-compose.yml
+# (Postgres 17, Redis, Chroma, SeaweedFS). Their variables are read from
+# infra/.env, which is git-ignored.
+#
+#   1. copy infra/.env.example to infra/.env and fill in the secrets
+#   2. docker compose up -d
+#
+# Requires Docker Compose with `include` support (Compose v2.20+).
+
+include:
+  - path: infra/docker-compose.yml
+    env_file:
+      - infra/.env

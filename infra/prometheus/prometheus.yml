@@ -1,0 +1,27 @@
+# Prometheus scrape configuration for KAUTILYA (Phase 7 §26).
+#
+# Scrapes the API process (which serves /metrics) and, when enabled, each
+# background worker's metrics port. Under Docker Desktop for Windows the host
+# is reachable as host.docker.internal; on Linux add
+#   extra_hosts: ["host.docker.internal:host-gateway"]
+# to the prometheus service (already present in infra/docker-compose.yml).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: kautilya-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["host.docker.internal:8000"]
+        labels:
+          component: api
+
+  # Start a worker with KAUTILYA_WORKER_METRICS_PORT=9101 to expose its
+  # processing-latency histogram and process metrics here.
+  - job_name: kautilya-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["host.docker.internal:9101"]
+        labels:
+          component: worker

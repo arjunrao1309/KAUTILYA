@@ -1,0 +1,198 @@
+{
+  "uid": "kautilya-overview",
+  "title": "KAUTILYA — Operations Overview",
+  "tags": ["kautilya", "operations"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Backing services up (1=up)",
+      "gridPos": { "h": 5, "w": 8, "x": 0, "y": 0 },
+      "targets": [
+        { "expr": "kautilya_service_up", "legendFormat": "{{service}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }, "color": { "mode": "thresholds" } }, "overrides": [] }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Audit chain intact",
+      "gridPos": { "h": 5, "w": 4, "x": 8, "y": 0 },
+      "targets": [ { "expr": "kautilya_audit_chain_intact", "refId": "A" } ],
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }, "color": { "mode": "thresholds" } }, "overrides": [] }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Newest backup restore-verified",
+      "gridPos": { "h": 5, "w": 4, "x": 12, "y": 0 },
+      "targets": [ { "expr": "kautilya_backup_verified", "refId": "A" } ],
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "orange", "value": null }, { "color": "green", "value": 1 } ] }, "color": { "mode": "thresholds" } }, "overrides": [] }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Workers alive / total",
+      "gridPos": { "h": 5, "w": 4, "x": 16, "y": 0 },
+      "targets": [
+        { "expr": "kautilya_workers_alive", "legendFormat": "alive", "refId": "A" },
+        { "expr": "kautilya_workers_total", "legendFormat": "total", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Audit events recorded",
+      "gridPos": { "h": 5, "w": 4, "x": 20, "y": 0 },
+      "targets": [ { "expr": "kautilya_audit_events", "refId": "A" } ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "API requests by status (rate)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "targets": [
+        { "expr": "sum by (status) (rate(kautilya_api_requests_total[5m]))", "legendFormat": "{{status}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "API latency p95 (s)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le, endpoint) (rate(kautilya_api_request_duration_seconds_bucket[5m])))", "legendFormat": "{{endpoint}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Queue depth by state",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 13 },
+      "targets": [
+        { "expr": "sum by (queue) (kautilya_jobs_pending)", "legendFormat": "pending {{queue}}", "refId": "A" },
+        { "expr": "sum by (queue) (kautilya_jobs_processing)", "legendFormat": "processing {{queue}}", "refId": "B" },
+        { "expr": "sum by (queue) (kautilya_jobs_retrying)", "legendFormat": "retrying {{queue}}", "refId": "C" },
+        { "expr": "sum by (queue) (kautilya_jobs_dead)", "legendFormat": "dead {{queue}}", "refId": "D" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Dead-lettered jobs",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 13 },
+      "targets": [
+        { "expr": "sum by (queue) (kautilya_jobs_dead)", "legendFormat": "{{queue}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Background job duration p95 (s)",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 13 },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(kautilya_job_duration_seconds_bucket[10m])))", "legendFormat": "{{kind}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "LLM latency p95 by provider (s)",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 21 },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le, provider) (rate(kautilya_llm_latency_seconds_bucket[10m])))", "legendFormat": "{{provider}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "LLM token consumption (rate)",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 21 },
+      "targets": [
+        { "expr": "sum by (kind) (rate(kautilya_llm_tokens_total[10m]))", "legendFormat": "{{kind}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "LLM calls by outcome (rate)",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 21 },
+      "targets": [
+        { "expr": "sum by (outcome) (rate(kautilya_llm_calls_total[10m]))", "legendFormat": "{{outcome}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "OCR operations by outcome (rate)",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 29 },
+      "targets": [
+        { "expr": "sum by (outcome) (rate(kautilya_ocr_operations_total[10m]))", "legendFormat": "{{outcome}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "ASR operations by outcome (rate)",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 29 },
+      "targets": [
+        { "expr": "sum by (outcome) (rate(kautilya_asr_operations_total[10m]))", "legendFormat": "{{outcome}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Evidence storage: objects and bytes",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 29 },
+      "targets": [
+        { "expr": "kautilya_storage_objects", "legendFormat": "objects", "refId": "A" },
+        { "expr": "kautilya_storage_bytes", "legendFormat": "bytes", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Free disk on backup volume (bytes)",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 37 },
+      "targets": [
+        { "expr": "kautilya_disk_free_bytes", "legendFormat": "{{path}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "AI provider available",
+      "gridPos": { "h": 5, "w": 8, "x": 8, "y": 37 },
+      "targets": [ { "expr": "kautilya_llm_provider_available", "legendFormat": "{{provider}}", "refId": "A" } ],
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "orange", "value": null }, { "color": "green", "value": 1 } ] }, "color": { "mode": "thresholds" } }, "overrides": [] }
+    },
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "Newest backup age (s ago)",
+      "gridPos": { "h": 5, "w": 8, "x": 16, "y": 37 },
+      "targets": [ { "expr": "time() - kautilya_backup_last_success_timestamp_seconds", "refId": "A" } ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+# KAUTILYA — developer tooling configuration.
+#
+# Runtime dependencies are pinned in backend/requirements.txt; this file only
+# configures the linters and test runner so tooling behaves the same for
+# everyone. It intentionally declares no installable package: the backend is a
+# service, not a library, and is run as `app.*` from the backend/ directory.
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["backend"]
+extend-exclude = ["backups", "infra"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/alembic/versions/*" = ["E", "W"]
+
+[tool.pytest.ini_options]
+pythonpath = ["backend"]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "backend"
+files = ["backend/app"]
+ignore_missing_imports = true
+warn_unused_ignores = true
