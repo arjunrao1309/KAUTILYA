@@ -3,6 +3,18 @@
 **An open-source-intelligence (OSINT) platform for counter-terrorism reporting, correlation and
 analyst decision support.**
 
+<img width="1897" height="862" alt="image" src="https://github.com/user-attachments/assets/cba5bf20-1b90-4715-b31c-daeeb3153567" />
+
+<img width="1877" height="782" alt="image" src="https://github.com/user-attachments/assets/55f35502-7634-4b43-af87-60257fe8cfc1" />
+
+<img width="1892" height="777" alt="image" src="https://github.com/user-attachments/assets/4a86d353-ead8-4a17-8075-1b655059358a" />
+
+<img width="1877" height="846" alt="image" src="https://github.com/user-attachments/assets/1aa675ce-f660-4d41-beb3-7ec7aaae230c" />
+
+<img width="1887" height="835" alt="image" src="https://github.com/user-attachments/assets/5a06aace-c0df-44a8-a6b4-084dda57f44a" />
+
+<img width="1896" height="847" alt="image" src="https://github.com/user-attachments/assets/d2160319-2115-476e-ae26-cfed28d60000" />
+
 KAUTILYA is a three-layer system. A citizen submits a report about something they saw; a hidden
 correlation engine — *the Grinder* — compares every report against every other report and against
 everything already known, and fuses the ones that belong together into a single **unified report**;
